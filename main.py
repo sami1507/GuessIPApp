@@ -78,6 +78,7 @@ class IPInspector(ttk.Frame):
         style.configure("Ghost.TButton", background=c["entry_bg"], foreground=c["text"], padding=(14, 8))
         style.map("Ghost.TButton", background=[("active", c["entry_bg_active"])])
         style.configure("Verdict.TLabel", background=c["card_bg"], foreground=c["text"], font=("Segoe UI", 18, "bold"))
+        style.configure("Detail.TLabel", foreground=c["detail_text"], background=c["card_bg"])
         style.configure("Badge.TLabel", background=c["badge_bg"], foreground=c["detail_text"], padding=(8, 2))
 
     def _apply_theme(self) -> None:
@@ -146,7 +147,7 @@ class IPInspector(ttk.Frame):
         }
         for i, (k, v) in enumerate(self.detail_vars.items()):
             ttk.Label(details, text=f"{k}", width=12).grid(row=i, column=0, sticky=tk.W, pady=4)
-            ttk.Label(details, textvariable=v, foreground="#cbd5e1").grid(row=i, column=1, sticky=tk.W, pady=4)
+            ttk.Label(details, textvariable=v, style="Detail.TLabel").grid(row=i, column=1, sticky=tk.W, pady=4)
 
         # Footer credit
         footer = ttk.Frame(root, style="Root.TFrame")
@@ -181,40 +182,38 @@ class IPInspector(ttk.Frame):
     def _analyze_ip(self, ip_obj: ipaddress._BaseAddress) -> dict:
         version = 6 if ip_obj.version == 6 else 4
 
-        flags = {
-            "Private": ip_obj.is_private,
-            "Loopback": ip_obj.is_loopback,
-            "Multicast": ip_obj.is_multicast,
-            "Reserved": ip_obj.is_reserved,
-            "Link-Local": ip_obj.is_link_local,
-            "Global": getattr(ip_obj, "is_global", False),
-        }
-
-        categories = [k for k, v in flags.items() if v]
-        if not categories:
-            categories = ["Public"]
-
-        scope = "Private" if ip_obj.is_private else ("Public" if getattr(ip_obj, "is_global", not ip_obj.is_private) else "Public")
-
+        # IPv4-mapped addresses have the same scope as their IPv4 counterpart.
+        address = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
         notes = []
-        # Helpful context for common private ranges
-        if version == 4 and ip_obj.is_private:
-            o1 = int(str(ip_obj).split(".")[0])
-            o2 = int(str(ip_obj).split(".")[1])
-            if o1 == 10:
-                notes.append("RFC1918: 10.0.0.0/8")
-            elif o1 == 172 and 16 <= o2 <= 31:
-                notes.append("RFC1918: 172.16.0.0/12")
-            elif o1 == 192 and o2 == 168:
-                notes.append("RFC1918: 192.168.0.0/16")
-        if version == 6 and ip_obj.is_private:
-            notes.append("ULA: fc00::/7")
-        if ip_obj.is_link_local:
-            notes.append("Link-Local scope")
-        if ip_obj.is_loopback:
+        private_ranges = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+        private = next((block for block in private_ranges if address in ipaddress.ip_network(block)), None)
+        if address.is_unspecified:
+            scope = "Unspecified"
+        elif address.is_loopback:
+            scope = "Loopback"
             notes.append("Loopback interface")
-        if ip_obj.is_multicast:
+        elif address.is_multicast:
+            scope = "Multicast"
             notes.append("Multicast address")
+        elif address.is_link_local:
+            scope = "Link-Local"
+            notes.append("Link-Local scope")
+        elif address in ipaddress.ip_network("100.64.0.0/10"):
+            scope = "Shared"
+            notes.append("Shared address space (100.64.0.0/10)")
+        elif private:
+            scope = "Private"
+            notes.append("RFC1918: " + private)
+        elif address in ipaddress.ip_network("fc00::/7"):
+            scope = "Private"
+            notes.append("ULA: fc00::/7")
+        elif address.is_reserved:
+            scope = "Reserved"
+        elif address.is_global:
+            scope = "Public"
+        else:
+            scope = "Special"
+        categories = ["Global" if scope == "Public" else scope]
 
         return {
             "address": str(ip_obj),
@@ -237,7 +236,7 @@ class IPInspector(ttk.Frame):
         self.last_info = None
 
     def _show_result(self, info: dict) -> None:
-        verdict = "Private IP Address" if info["scope"] == "Private" else "Public IP Address"
+        verdict = f"{info['scope']} IP Address"
         self.verdict.configure(text=verdict)
 
         # Badges
